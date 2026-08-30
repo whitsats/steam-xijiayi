@@ -764,6 +764,107 @@ static class Ui
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 毛玻璃三级兜底（主窗口/设置窗口共用）：
+// Win11 原生 Acrylic 背板 → Win10 组合属性 Acrylic → 实底渐变
+// ─────────────────────────────────────────────────────────────────────────────
+static class Glass
+{
+    public static Brush DeepBackground()
+    {
+        var grad = new LinearGradientBrush();
+        grad.StartPoint = new Point(0, 0);
+        grad.EndPoint = new Point(0, 1);
+        grad.GradientStops.Add(new GradientStop(Config.FromHex("#0C1424"), 0));
+        grad.GradientStops.Add(new GradientStop(Config.FromHex("#142138"), 1));
+        return grad;
+    }
+
+    public static void Apply(Window w, Border veil)
+    {
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            int round = 2;    // DWMWCP_ROUND
+            DwmSetWindowAttribute(hwnd, 33, ref round, 4);
+            int dark = 1;     // 深色基调 Acrylic
+            DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
+
+            // 先把 DWM 玻璃区域铺满整窗，再声明背板类型（GlassFrameThickness=-1）
+            var full = new MARGINS
+            {
+                cxLeftWidth = -1, cxRightWidth = -1,
+                cyTopHeight = -1, cyBottomHeight = -1,
+            };
+            DwmExtendFrameIntoClientArea(hwnd, ref full);
+
+            int backdrop = 3; // DWMSBT_TRANSIENTWINDOW
+            if (DwmSetWindowAttribute(hwnd, 38, ref backdrop, 4) == 0) return;
+        }
+        catch (Exception e) { Config.LogError("Glass win11: " + e.Message); }
+
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            var policy = new ACCENT_POLICY
+            {
+                AccentState = 4,                            // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                GradientColor = 0xCC24140C,                 // ABGR：#0C1424，透明度 80%
+            };
+            IntPtr ptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ACCENT_POLICY)));
+            try
+            {
+                Marshal.StructureToPtr(policy, ptr, false);
+                var data = new WINDOWCOMPOSITIONATTRIBDATA
+                {
+                    Attrib = 19,                            // WCA_ACCENT_POLICY
+                    Data = ptr,
+                    SizeOfData = Marshal.SizeOf(typeof(ACCENT_POLICY)),
+                };
+                if (SetWindowCompositionAttribute(hwnd, ref data) != 0) return;
+            }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+        catch (Exception e) { Config.LogError("Glass win10: " + e.Message); }
+
+        // 全部失败：恢复实底渐变 + 去掉纱
+        if (veil != null) veil.Background = Brushes.Transparent;
+        w.Background = DeepBackground();
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MARGINS
+    {
+        public int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight;
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ACCENT_POLICY
+    {
+        public int AccentState;
+        public int AccentFlags;
+        public uint GradientColor;
+        public int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WINDOWCOMPOSITIONATTRIBDATA
+    {
+        public int Attrib;
+        public IntPtr Data;
+        public int SizeOfData;
+    }
+
+    [DllImport("user32.dll")]
+    static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WINDOWCOMPOSITIONATTRIBDATA data);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 主窗口
 // ─────────────────────────────────────────────────────────────────────────────
 class MainWindow : Window
@@ -987,16 +1088,6 @@ class MainWindow : Window
         grad.EndPoint = new Point(0, 1);
         grad.GradientStops.Add(new GradientStop(Color.FromArgb(0x99, 0x0A, 0x10, 0x1C), 0));
         grad.GradientStops.Add(new GradientStop(Color.FromArgb(0x8C, 0x16, 0x22, 0x3A), 1));
-        return grad;
-    }
-
-    Brush MakeWindowBackground()
-    {
-        var grad = new LinearGradientBrush();
-        grad.StartPoint = new Point(0, 0);
-        grad.EndPoint = new Point(0, 1);
-        grad.GradientStops.Add(new GradientStop(Config.FromHex("#0C1424"), 0));
-        grad.GradientStops.Add(new GradientStop(Config.FromHex("#142138"), 1));
         return grad;
     }
 
@@ -1441,90 +1532,14 @@ class MainWindow : Window
         try
         {
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            int pref = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(hwnd, 33, ref pref, 4);
 
-            ApplyGlass(hwnd);
-
-            // 告知 Explorer 本窗口的 AUMID，让托盘气泡 Toast 归属到喜加一助手
+            // 毛玻璃 + 原生圆角 + AUMID 归属
+            Glass.Apply(this, _veil);
             SetProp(hwnd, "System.AppUserModel.ID", Marshal.StringToHGlobalUni(Config.AumId));
             AumIdShortcut.Ensure();
         }
         catch (Exception e) { Config.LogError("初始化失败: " + e.Message); }
     }
-
-    void ApplyGlass(IntPtr hwnd)
-    {
-        int dark = 1;
-        DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
-
-        var full = new MARGINS
-        {
-            cxLeftWidth = -1, cxRightWidth = -1,
-            cyTopHeight = -1, cyBottomHeight = -1,
-        };
-        DwmExtendFrameIntoClientArea(hwnd, ref full);
-
-        int backdrop = 3;                               // DWMSBT_TRANSIENTWINDOW
-        int hr = DwmSetWindowAttribute(hwnd, 38, ref backdrop, 4);
-        if (hr == 0) return;
-
-        var policy = new ACCENT_POLICY
-        {
-            AccentState = 4,                            // ACCENT_ENABLE_ACRYLICBLURBEHIND
-            GradientColor = 0xCC24140C,                 // ABGR：#0C1424，透明度 80%
-        };
-        IntPtr ptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ACCENT_POLICY)));
-        try
-        {
-            Marshal.StructureToPtr(policy, ptr, false);
-            var data = new WINDOWCOMPOSITIONATTRIBDATA
-            {
-                Attrib = 19,                            // WCA_ACCENT_POLICY
-                Data = ptr,
-                SizeOfData = Marshal.SizeOf(typeof(ACCENT_POLICY)),
-            };
-            bool ok = SetWindowCompositionAttribute(hwnd, ref data) != 0;
-            if (ok) return;
-        }
-        finally { Marshal.FreeHGlobal(ptr); }
-
-        // 全部失败：恢复实底渐变 + 去掉纱
-        _veil.Background = Brushes.Transparent;
-        Background = MakeWindowBackground();
-    }
-
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct MARGINS
-    {
-        public int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight;
-    }
-
-    [DllImport("dwmapi.dll")]
-    static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct ACCENT_POLICY
-    {
-        public int AccentState;
-        public int AccentFlags;
-        public uint GradientColor;
-        public int AnimationId;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct WINDOWCOMPOSITIONATTRIBDATA
-    {
-        public int Attrib;
-        public IntPtr Data;
-        public int SizeOfData;
-    }
-
-    [DllImport("user32.dll")]
-    static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WINDOWCOMPOSITIONATTRIBDATA data);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool SetProp(IntPtr hWnd, string lpString, IntPtr hData);
@@ -1535,171 +1550,135 @@ class MainWindow : Window
 // ─────────────────────────────────────────────────────────────────────────────
 class SettingsWindow : Window
 {
-    static readonly int[] Intervals = { 1, 2, 4, 6, 12, 24 };
+    static readonly int[] Intervals = { 1, 2, 6, 12, 24 };
 
     readonly AppConfig _cfg;
-    readonly TextBox _cookieBox = new TextBox();
-    readonly TextBox _proxyBox = new TextBox();
-    readonly Button _intervalBtn = new Button();
-    readonly CheckBox _autoStart = new CheckBox();
-    int _intervalIdx = 3;
+    readonly TextBox _cookieBox;
+    readonly TextBox _proxyBox;
+    readonly CheckBox _autoStart;
+    readonly List<Button> _chips = new List<Button>();
+    Border _veil;
+    int _intervalIdx = 2;
 
     public bool Saved;
 
     public SettingsWindow(AppConfig cfg)
     {
         _cfg = cfg;
-        Title = "设置";
-        Width = 470;
-        SizeToContent = SizeToContent.Height;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        WindowStyle = WindowStyle.None;
-        Background = MakeBackground();
-        FontFamily = new FontFamily("Microsoft YaHei UI");
-        Foreground = Ui.ColorBrush("#F1F5F9");
-        MinWidth = MaxWidth = Width;
-
         for (int i = 0; i < Intervals.Length; i++)
         {
             if (Intervals[i] == cfg.IntervalHours) _intervalIdx = i;
         }
 
+        Title = "设置";
+        Width = 470; Height = 496;
+        MinWidth = MaxWidth = Width;
+        MinHeight = MaxHeight = Height;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        WindowStyle = WindowStyle.None;
+        Background = Brushes.Transparent;
+        FontFamily = new FontFamily("Microsoft YaHei UI");
+        Foreground = Ui.ColorBrush("#F1F5F9");
+        try { Icon = Application.Current.MainWindow.Icon; } catch { }
+
         var chrome = new System.Windows.Shell.WindowChrome();
-        chrome.CaptionHeight = 40;
+        chrome.CaptionHeight = 44;
         chrome.ResizeBorderThickness = new Thickness(4);
-        chrome.GlassFrameThickness = new Thickness(0);
+        chrome.GlassFrameThickness = new Thickness(-1);
         chrome.CornerRadius = new CornerRadius(0);
         chrome.UseAeroCaptionButtons = false;
         System.Windows.Shell.WindowChrome.SetWindowChrome(this, chrome);
 
         var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        // 标题栏
+        // 标题栏：礼物图标 + 标题 + 关闭
         var title = new Grid();
-        var tl = Ui.MakeLabel("设置", 12, Color.FromRgb(0xCB, 0xD5, 0xE1), true);
-        tl.HorizontalAlignment = HorizontalAlignment.Left;
-        tl.Margin = new Thickness(18, 0, 0, 0);
+        var tl = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(16, 0, 0, 0),
+        };
+        var glyph = Ui.GiftGlyph(20);
+        glyph.Margin = new Thickness(0, 0, 8, 0);
+        tl.Children.Add(glyph);
+        tl.Children.Add(Ui.MakeLabel("设置", 12, Color.FromRgb(0xCB, 0xD5, 0xE1), true));
         title.Children.Add(tl);
         var bClose = Ui.MakeCaptionButton("✕");
         bClose.Click += delegate { Close(); };
         bClose.HorizontalAlignment = HorizontalAlignment.Right;
+        bClose.VerticalAlignment = VerticalAlignment.Center;
         bClose.Margin = new Thickness(0, 0, 8, 0);
         System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(bClose, true);
         title.Children.Add(bClose);
         Grid.SetRow(title, 0);
         root.Children.Add(title);
 
-        var content = new StackPanel { Margin = new Thickness(22, 6, 22, 18) };
+        var content = new StackPanel { Margin = new Thickness(18, 6, 18, 16) };
 
-        var cap1 = Ui.MakeLabel("Steam 登录凭证（steamLoginSecure）", 11, Color.FromRgb(0xCB, 0xD5, 0xE1), true);
-        cap1.HorizontalAlignment = HorizontalAlignment.Left;
-        content.Children.Add(cap1);
+        // ── 卡1：Steam 凭证 ──
+        var card1 = MakeCard();
+        var cp1 = (StackPanel)card1.Child;
+        cp1.Children.Add(CardTitle("Steam 登录凭证",
+            "浏览器登录 store.steampowered.com → F12 → 应用 → Cookie，复制 steamLoginSecure 的值。约 24 小时有效，失效后应用会弹提醒。"));
+        _cookieBox = DarkBox(58, true);
         _cookieBox.Text = cfg.Cookie;
-        _cookieBox.Height = 62;
-        _cookieBox.Margin = new Thickness(0, 8, 0, 0);
-        _cookieBox.Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x19, 0x30));
-        _cookieBox.Foreground = Ui.ColorBrush("#E2E8F0");
-        _cookieBox.BorderBrush = Ui.ColorBrush("#334155");
-        _cookieBox.CaretBrush = Brushes.White;
-        _cookieBox.TextWrapping = TextWrapping.Wrap;
-        _cookieBox.AcceptsReturn = false;
-        _cookieBox.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        _cookieBox.VerticalContentAlignment = VerticalAlignment.Center;
-        _cookieBox.Padding = new Thickness(8, 4, 8, 4);
-        _cookieBox.FontSize = 10.5;
-        content.Children.Add(_cookieBox);
-        var hint = Ui.MakeLabel(
-            "获取方式：浏览器登录 store.steampowered.com → F12 → 应用 → Cookie → 复制 steamLoginSecure 的值（约 24 小时有效，过期后回来更新）",
-            9.5, Color.FromRgb(0x64, 0x74, 0x8B), false);
-        hint.TextAlignment = TextAlignment.Left;
-        hint.HorizontalAlignment = HorizontalAlignment.Left;
-        hint.Margin = new Thickness(0, 6, 0, 0);
-        hint.TextWrapping = TextWrapping.Wrap;
-        content.Children.Add(hint);
+        _cookieBox.Margin = new Thickness(0, 10, 0, 0);
+        cp1.Children.Add(_cookieBox);
+        content.Children.Add(card1);
 
-        var row = new Grid { Margin = new Thickness(0, 16, 0, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _intervalBtn = Ui.MakeButton("", Ui.GhostBrush("#334155"), Ui.GhostBrush("#475569"), Ui.GhostBrush("#1E293B"),
-            Ui.ColorBrush("#E2E8F0"), double.NaN, 34, 10, 11.5);
-        _intervalBtn.Padding = new Thickness(12, 0, 12, 0);
-        _intervalBtn.Click += delegate
-        {
-            _intervalIdx = (_intervalIdx + 1) % Intervals.Length;
-            RefreshIntervalBtn();
-        };
-        RefreshIntervalBtn();
-        Grid.SetColumn(_intervalBtn, 0);
-        row.Children.Add(_intervalBtn);
+        // ── 卡2：自动检查 ──
+        var card2 = MakeCard();
+        card2.Margin = new Thickness(0, 10, 0, 0);
+        var cp2 = (StackPanel)card2.Child;
+        cp2.Children.Add(Row(CardCaption("检查间隔"), BuildChips()));
+        _autoStart = MakeToggle();
+        var autoRow = Row(CardCaption("开机自启"), _autoStart);
+        autoRow.Margin = new Thickness(0, 14, 0, 0);
+        cp2.Children.Add(autoRow);
+        content.Children.Add(card2);
 
-        _autoStart.Content = "开机自启";
-        _autoStart.Foreground = Ui.ColorBrush("#CBD5E1");
-        _autoStart.FontSize = 12;
-        _autoStart.IsChecked = Autostart.Enabled();
-        _autoStart.HorizontalAlignment = HorizontalAlignment.Right;
-        _autoStart.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(_autoStart, 2);
-        row.Children.Add(_autoStart);
-        content.Children.Add(row);
-
-        var cap2 = Ui.MakeLabel("网络代理（可选）：留空 = 直连；填 http://127.0.0.1:7890 这类地址走代理",
-            11, Color.FromRgb(0xCB, 0xD5, 0xE1), true);
-        cap2.HorizontalAlignment = HorizontalAlignment.Left;
-        cap2.Margin = new Thickness(0, 16, 0, 0);
-        content.Children.Add(cap2);
+        // ── 卡3：网络 ──
+        var card3 = MakeCard();
+        card3.Margin = new Thickness(0, 10, 0, 0);
+        var cp3 = (StackPanel)card3.Child;
+        cp3.Children.Add(CardTitle("网络代理（可选）",
+            "留空 = 直连；直连不通时填代理软件的地址，如 http://127.0.0.1:7890"));
+        _proxyBox = DarkBox(32, false);
         _proxyBox.Text = cfg.Proxy;
-        _proxyBox.Margin = new Thickness(0, 8, 0, 0);
-        _proxyBox.Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x19, 0x30));
-        _proxyBox.Foreground = Ui.ColorBrush("#E2E8F0");
-        _proxyBox.BorderBrush = Ui.ColorBrush("#334155");
-        _proxyBox.CaretBrush = Brushes.White;
-        _proxyBox.Padding = new Thickness(8, 4, 8, 4);
-        _proxyBox.FontSize = 11;
-        content.Children.Add(_proxyBox);
+        _proxyBox.Margin = new Thickness(0, 10, 0, 0);
+        cp3.Children.Add(_proxyBox);
+        content.Children.Add(card3);
 
-        var btnRow = new Grid { Margin = new Thickness(0, 20, 0, 0) };
+        // ── 按钮行 ──
+        var btnRow = new Grid { Margin = new Thickness(0, 14, 0, 0) };
         btnRow.ColumnDefinitions.Add(new ColumnDefinition());
         btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         btnRow.ColumnDefinitions.Add(new ColumnDefinition());
         var bSave = Ui.MakeButton("保存",
             Ui.Grad("#F43F5E", "#E11D48"), Ui.Grad("#FB7185", "#F43F5E"), Ui.Grad("#E11D48", "#BE123C"),
-            Ui.ColorBrush("#FFFFFF"), double.NaN, 40, 12, 12.5);
+            Ui.ColorBrush("#FFFFFF"), double.NaN, 42, 13, 13);
         bSave.Click += delegate { SaveAndClose(); };
         Grid.SetColumn(bSave, 0);
         btnRow.Children.Add(bSave);
         var bCancel = Ui.MakeButton("取消",
             Ui.GhostBrush("#334155"), Ui.GhostBrush("#475569"), Ui.GhostBrush("#1E293B"),
-            Ui.ColorBrush("#E2E8F0"), double.NaN, 40, 12, 12.5);
+            Ui.ColorBrush("#E2E8F0"), double.NaN, 42, 13, 13);
         bCancel.Click += delegate { Close(); };
         Grid.SetColumn(bCancel, 2);
         btnRow.Children.Add(bCancel);
         content.Children.Add(btnRow);
 
+        // 深色纱 + 毛玻璃
         Grid.SetRow(content, 1);
         root.Children.Add(content);
-        Content = root;
+        _veil = new Border { Background = MakeVeil() };
+        _veil.Child = root;
+        Content = _veil;
 
-        SourceInitialized += delegate
-        {
-            try
-            {
-                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-                int pref = 2;
-                DwmSetWindowAttribute(hwnd, 33, ref pref, 4);
-            }
-            catch { }
-        };
-    }
-
-    void RefreshIntervalBtn()
-    {
-        _intervalBtn.Content = string.Format("自动检查间隔：每 {0} 小时", Intervals[_intervalIdx]);
+        SourceInitialized += delegate { Glass.Apply(this, _veil); };
     }
 
     void SaveAndClose()
@@ -1714,18 +1693,166 @@ class SettingsWindow : Window
         Close();
     }
 
-    Brush MakeBackground()
+    // ── 控件工厂 ────────────────────────────────────────────────────────────
+    Border MakeCard()
+    {
+        var card = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0x0D, 255, 255, 255)),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(14, 12, 14, 14),
+        };
+        card.Child = new StackPanel();
+        return card;
+    }
+
+    UIElement CardTitle(string title, string desc)
+    {
+        var p = new StackPanel();
+        var t = Ui.MakeLabel(title, 11.5, Color.FromRgb(0xE2, 0xE8, 0xF0), true);
+        t.HorizontalAlignment = HorizontalAlignment.Left;
+        p.Children.Add(t);
+        var d = Ui.MakeLabel(desc, 9.5, Color.FromRgb(0x8A, 0x98, 0xAD), false);
+        d.HorizontalAlignment = HorizontalAlignment.Left;
+        d.TextAlignment = TextAlignment.Left;
+        d.TextWrapping = TextWrapping.Wrap;
+        d.Margin = new Thickness(0, 4, 0, 0);
+        p.Children.Add(d);
+        return p;
+    }
+
+    TextBlock CardCaption(string text)
+    {
+        var t = Ui.MakeLabel(text, 11.5, Color.FromRgb(0xCB, 0xD5, 0xE1), true);
+        t.VerticalAlignment = VerticalAlignment.Center;
+        return t;
+    }
+
+    Grid Row(FrameworkElement left, FrameworkElement right)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(left, 0);
+        g.Children.Add(left);
+        right.HorizontalAlignment = HorizontalAlignment.Right;
+        right.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(right, 1);
+        g.Children.Add(right);
+        return g;
+    }
+
+    FrameworkElement BuildChips()
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        for (int i = 0; i < Intervals.Length; i++)
+        {
+            int idx = i;
+            var chip = Ui.MakeButton("",
+                Ui.GhostBrush("#334155"), Ui.GhostBrush("#475569"), Ui.GhostBrush("#1E293B"),
+                Ui.ColorBrush("#CBD5E1"), double.NaN, 30, 15, 11);
+            chip.Content = new TextBlock
+            {
+                Text = Intervals[i] + " 小时",
+                Margin = new Thickness(12, 0, 12, 0),
+            };
+            chip.Click += delegate { _intervalIdx = idx; RefreshChips(); };
+            _chips.Add(chip);
+            panel.Children.Add(chip);
+        }
+        RefreshChips();
+        return panel;
+    }
+
+    void RefreshChips()
+    {
+        for (int i = 0; i < _chips.Count; i++)
+        {
+            bool sel = i == _intervalIdx;
+            _chips[i].Background = sel ? Ui.Grad("#F43F5E", "#E11D48") : Ui.GhostBrush("#334155");
+            _chips[i].Foreground = sel ? Ui.ColorBrush("#FFFFFF") : Ui.ColorBrush("#94A3B8");
+        }
+    }
+
+    // 胶囊开关：track 圆角胶囊 + 圆形滑块，选中滑块右移、轨道变玫瑰渐变
+    CheckBox MakeToggle()
+    {
+        var cb = new CheckBox
+        {
+            IsChecked = Autostart.Enabled(),
+            Cursor = Cursors.Hand,
+            FocusVisualStyle = null,
+        };
+        var tpl = new ControlTemplate(typeof(CheckBox));
+        var grid = new FrameworkElementFactory(typeof(Grid));
+        grid.SetValue(FrameworkElement.WidthProperty, 46.0);
+        grid.SetValue(FrameworkElement.HeightProperty, 26.0);
+        var track = new FrameworkElementFactory(typeof(Border), "track");
+        track.SetValue(Border.CornerRadiusProperty, new CornerRadius(13));
+        track.SetValue(Border.BackgroundProperty, Ui.GhostBrush("#475569"));
+        var knob = new FrameworkElementFactory(typeof(Border), "knob");
+        knob.SetValue(FrameworkElement.WidthProperty, 20.0);
+        knob.SetValue(FrameworkElement.HeightProperty, 20.0);
+        knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+        knob.SetValue(Border.BackgroundProperty, new SolidColorBrush(Config.FromHex("#CBD5E1")));
+        knob.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+        knob.SetValue(FrameworkElement.MarginProperty, new Thickness(3, 3, 3, 3));
+        grid.AppendChild(track);
+        grid.AppendChild(knob);
+        tpl.VisualTree = grid;
+        var on = new Trigger { Property = System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, Value = true };
+        on.Setters.Add(new Setter(Border.BackgroundProperty, Ui.Grad("#F43F5E", "#E11D48"), "track"));
+        on.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(23, 3, 3, 3), "knob"));
+        on.Setters.Add(new Setter(Border.BackgroundProperty, Brushes.White, "knob"));
+        tpl.Triggers.Add(on);
+        cb.Template = tpl;
+        return cb;
+    }
+
+    // 深色圆角输入框：聚焦时玫瑰色描边；cookie 框隐藏丑滚动条（滚轮仍可滚）
+    TextBox DarkBox(double height, bool wrap)
+    {
+        var tb = new TextBox
+        {
+            Height = height,
+            Background = new SolidColorBrush(Color.FromRgb(0x0D, 0x16, 0x2A)),
+            Foreground = Ui.ColorBrush("#E2E8F0"),
+            BorderBrush = Ui.GhostBrush("#475569"),
+            BorderThickness = new Thickness(1),
+            CaretBrush = Brushes.White,
+            Padding = new Thickness(10, 6, 10, 6),
+            FontSize = 10.5,
+            TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            AcceptsReturn = false,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        var tpl = new ControlTemplate(typeof(TextBox));
+        var bd = new FrameworkElementFactory(typeof(Border), "bd");
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+        bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(TextBox.BackgroundProperty));
+        bd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(TextBox.BorderBrushProperty));
+        bd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(TextBox.BorderThicknessProperty));
+        var host = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+        bd.AppendChild(host);
+        tpl.VisualTree = bd;
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusWithinProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty,
+            new SolidColorBrush(Color.FromArgb(0xB0, 0xF4, 0x3F, 0x5E)), "bd"));
+        tpl.Triggers.Add(focus);
+        tb.Template = tpl;
+        return tb;
+    }
+
+    Brush MakeVeil()
     {
         var grad = new LinearGradientBrush();
         grad.StartPoint = new Point(0, 0);
         grad.EndPoint = new Point(0, 1);
-        grad.GradientStops.Add(new GradientStop(Config.FromHex("#0C1424"), 0));
-        grad.GradientStops.Add(new GradientStop(Config.FromHex("#142138"), 1));
+        grad.GradientStops.Add(new GradientStop(Color.FromArgb(0x99, 0x0A, 0x10, 0x1C), 0));
+        grad.GradientStops.Add(new GradientStop(Color.FromArgb(0x8C, 0x16, 0x22, 0x3A), 1));
         return grad;
     }
-
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
