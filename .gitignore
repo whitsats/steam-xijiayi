@@ -1,2 +1,6 @@
 *.exe
 app_preview.png
+/build/
+node_modules/
+bin/
+obj/
